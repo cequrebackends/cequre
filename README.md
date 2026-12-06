@@ -18,13 +18,12 @@ Write your data models, access policies, and durable workflows once in `.cequre`
 
 ---
 
-## What's New in `v1.1.0`
+## What's New in `v1.2.1`
 
-- **Native Durable Workflows (`workflow <name> { ... }`)**: Compose multi-step business processes directly in `.cequre` using **3 atomic step modes** (`manual`, `decision`, `automated`) and a unified `var` state bag—or register dynamic workflows at runtime with `app.registerWorkflow(...)`. Backed by `cequre_workflow_runs`, `CequreDurableQueue`, auto-mounted REST routes, and typed `api.workflows.<slug>` Client SDK methods.
-- **Full MCP & LSP Workflow Tooling**: Built-in `cequre mcp` workflow tools (`cequre_schema`, `cequre_code`), `cequre://runtime/workflows` specification, plus VS Code LSP autocompletion, hover docs, outline symbols, and transition diagnostics for `workflow` blocks.
-- **Redis-Backed Shared Read Cache (`KVCacheStore`)**: Automatically wires policy-aware read caching to Redis when `kv.driver: "redis"` is configured while preserving production in-memory cache guardrails.
-- **SurrealDB 4.0 ACID Transactions**: Full WebSocket RPC transaction commit and rollback support verified alongside SQLite, PostgreSQL, Turso (libSQL), and MongoDB.
-- **Hardened Defaults**: Unauthenticated upload endpoints stay locked (`401`) by default, alongside purpose-bound JWTs, AES-256-GCM key-ring rotation, and tamper-evident HMAC audit logs.
+- **Native Durable Workflows (`workflow <name> { ... }`)**: Compose multi-step business processes directly in `.cequre` using **3 atomic step modes** (`manual`, `decision`, `automated`) and a unified `var` state bag—or register dynamic workflows at runtime with `app.registerWorkflow(...)`. Backed by `_cequre_workflow_runs`, `CequreDurableQueue`, deterministic `ctx.idempotencyKey` (at-least-once delivery), `onFailure` branches, manual SLA `timeout`/`onTimeout` sweeping, admin `/resume`, and typed `api.workflows.<slug>` Client SDK methods.
+- **Full Dual-Runtime Security & Multi-Tenancy Parity (TS & Go)**: Collection-level `admin: true;` platform admin isolation, DSL `in` membership operator (`data.org in user.orgs`), recursive `where`/`sort` guard blocking hidden/password/relation probes, fail-closed encryption boot canary + `enc:v3:<keyId>` key-ring rotation, monotonic `sequence`-chained HMAC audit logs, magic-byte upload verification, and DB-backed `@reserve` holds without requiring Redis.
+- **Real `cequre db:sync` & Safe Migrations**: Live SQLite/PostgreSQL/SurrealDB DDL introspection and execution via `cequre db:sync` (destructive drops require `--force`; boot sync never silently drops orphans), plus strict declared-schema response allowlisting.
+- **Hardened Defaults**: Unauthenticated upload endpoints stay locked (`401`) by default, unattached/orphan files deny public reads (`403`), purpose-bound revocable JWTs (`sid`), and real validated `decimal(p, s)` string fidelity across REST & GraphQL.
 
 ---
 
@@ -87,7 +86,7 @@ Your backend boots immediately with:
 | Surface | Endpoint | Description |
 | :--- | :--- | :--- |
 | **REST API & OpenAPI** | `/api/*` · `/api/docs` | Typed CRUD, custom endpoints, workflows, and interactive API docs |
-| **GraphQL** | `/graphql` | Native schema, relation traversal, HttpOnly session cookie parity, GraphiQL |
+| **GraphQL** | `/graphql` | Opt-in (`core.graphql.enabled: true`) schema, relation traversal, HttpOnly session cookie parity, GraphiQL |
 | **Admin Console** | `/__admin` | Zero-code data, media library, and 30-day activity dashboard |
 | **Health & Readiness** | `/health` · `/api/monitor/ready` | Fast liveness probe + deep DB/cache/queue readiness probe |
 | **MCP Server** | `cequre mcp` | Native stdio / SSE Model Context Protocol server for AI coding agents |
@@ -160,7 +159,7 @@ collection leave_requests {
     manager: relationship("users");
     days: integer;
     reason: text;
-    status: select("pending", "approved", "declined") @default("pending");
+    status: select("pending", "approved", "declined") @default("pending") @omit;
     comment: text @optional;
   }
 
@@ -251,14 +250,21 @@ const api = createCequreClient({
   credentials: "include",
 });
 
-// Typed collection CRUD
-const { data: requests } = await api.leave_requests.get();
+// Typed collection CRUD — creating a leave_request automatically starts the `leave_approval` workflow
+const { data: createdRequest } = await api.leave_requests.post({
+  employee: currentUser.id,
+  days: 5,
+  reason: "Annual leave",
+});
 
-// Trigger & advance a durable workflow
-const run = await api.workflows.leave_approval.trigger.post({ days: 5 });
-await api.workflows.leave_approval
-  .byRunId(run.data!.id)
-  .manager_review.post({ action: "accept", comment: "Approved by manager" });
+// Inspect & advance the durable workflow run as an authorized manager
+const { data: runs } = await api.workflows.leave_approval.runs.get();
+const runId = runs?.[0]?.id;
+if (runId) {
+  await api.workflows.leave_approval
+    .byRunId(runId)
+    .manager_review.post({ action: "accept", comment: "Approved by manager" });
+}
 ```
 
 ### 4. Lean Infrastructure Config (`cequre/config.cequre`)
@@ -286,7 +292,25 @@ config {
     healthCheck { path: "/health"; }
   }
 
-  adminUi { collection: "users"; }
+}
+
+// Declare your dedicated platform admin collection with `admin: true;`
+collection admins {
+  auth: true;
+  admin: true;
+  adminTitle: "My App Admin";
+  hideFromApi: true;
+  fields {
+    email: email @unique;
+    password: password;
+    role: select("super", "editor") @default("super") @saveToJWT;
+  }
+  access {
+    read: user.role == "super";
+    create: false;
+    update: user.id == data.id || user.role == "super";
+    delete: user.role == "super";
+  }
 }
 ```
 

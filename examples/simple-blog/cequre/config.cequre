@@ -30,7 +30,4 @@ config {
 			path: "/health";
 		}
 	}
-	adminUi {
-		collection: "admins";
-	}
 }

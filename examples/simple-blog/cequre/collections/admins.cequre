@@ -1,5 +1,8 @@
 collection admins {
 	auth: true;
+	admin: true;
+  adminTitle: "Simple Blog Admin";
+	hideFromApi: true;
 	fields {
 		name: text;
 		email: email @unique;
