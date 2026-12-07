@@ -303,7 +303,7 @@ collection admins {
   fields {
     email: email @unique;
     password: password;
-    role: select("super", "editor") @default("super") @saveToJWT;
+    role: select("super", "editor") @default("editor") @writeRoles("super") @saveToJWT;
   }
   access {
     read: user.role == "super";
